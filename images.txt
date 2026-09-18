@@ -3,7 +3,6 @@ nginx
 #支持指定架构
 linuxserver/nextcloud:latest
 linuxserver/transmission:latest
-linuxserver/nextcloud:33.0.5
 rustdesk/rustdesk-server:latest
 filebrowser/filebrowser:latest
 portainer/portainer-ee:latest
