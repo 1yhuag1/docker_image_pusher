@@ -25,6 +25,28 @@ jobs:
         df -hT
         echo "=============================================================================="
 
+    # 清理 Runner 历史垃圾（根分区爆满元凶：_work 历史目录、_diag 旧日志、系统缓存等）
+    # 必须放在 Maximize build space 之前：重挂载后根分区口径会变
+    - name: Cleanup runner workspace
+      run: |
+        echo "=== 清理前 ==="
+        df -hT /
+        RUNNER_WORK="${RUNNER_WORK:-/home/runner/actions-runner/_work}"
+        if [ -d "$RUNNER_WORK" ]; then
+          echo "清理 $RUNNER_WORK 下的历史目录(保留最新1个,避免误删当前运行)..."
+          ls -dt "$RUNNER_WORK"/*/ 2>/dev/null | tail -n +2 | xargs -r rm -rf 2>/dev/null || true
+        fi
+        DIAG_DIR="/home/runner/actions-runner/_diag"
+        if [ -d "$DIAG_DIR" ]; then
+          find "$DIAG_DIR" -type f -name '*.log' -mtime +7 -delete 2>/dev/null || true
+        fi
+        sudo apt-get clean 2>/dev/null || true
+        sudo journalctl --vacuum-time=7d 2>/dev/null || true
+        docker builder prune -af 2>/dev/null || true
+        docker system prune -f 2>/dev/null || true
+        echo "=== 清理后 ==="
+        df -hT /
+
     # 增加可用磁盘空间
     - name: Maximize build space
       uses: easimon/maximize-build-space@master
@@ -57,6 +79,7 @@ jobs:
 
     - name: Build and push image Aliyun
       run: |
+        set +e  # 单个镜像 pull/tag/push 失败时不中断整批
         docker login -u $ALIYUN_REGISTRY_USER -p $ALIYUN_REGISTRY_PASSWORD $ALIYUN_REGISTRY
         # 数据预处理,判断镜像是否重名
         declare -A duplicate_images
@@ -107,7 +130,7 @@ jobs:
             fi
         
             echo "docker pull $line"
-            docker pull $line
+            docker pull $line || { echo ">>> pull 失败,跳过该镜像"; docker rmi $line 2>/dev/null; continue; }
             platform=$(echo "$line" | awk -F'--platform[ =]' '{if (NF>1) print $2}' | awk '{print $1}')
             echo "platform is $platform"
             # 如果存在架构信息 将架构信息拼到镜像名称前面
@@ -140,15 +163,17 @@ jobs:
             image_name_tag="${image_name_tag%%@*}"
             new_image="$ALIYUN_REGISTRY/$ALIYUN_NAME_SPACE/$platform_prefix$name_space_prefix$image_name_tag"
             echo "docker tag $image $new_image"
-            docker tag $image $new_image
+            docker tag $image $new_image || { echo ">>> tag 失败,跳过该镜像"; continue; }
             echo "docker push $new_image"
-            docker push $new_image
+            docker push $new_image || echo ">>> push 失败,继续处理下一个"
             echo "开始清理磁盘空间"
             echo "=============================================================================="
             df -hT
             echo "=============================================================================="
-            docker rmi $image
-            docker rmi $new_image
+            docker rmi $image 2>/dev/null
+            docker rmi $new_image 2>/dev/null
+            docker builder prune -af 2>/dev/null || true
+            docker system prune -f 2>/dev/null || true
             echo "磁盘空间清理完毕"
             echo "=============================================================================="
             df -hT
