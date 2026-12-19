@@ -77,36 +77,30 @@ jobs:
     # 让根分区彻底不再承担解压与构建写入。
     - name: Relocate all heavy writes to big volume
       run: |
-        set +e
-        BIG=/var/lib/docker                 # maximize 创建的大卷挂载点(104G)
-        echo "=== 大卷容量 ==="; df -hT ""
-
-        # 停服务后再搬移，避免写入冲突
-        sudo systemctl stop docker containerd 2>/dev/null
-
-        # 通用迁移动作：SRC 目录 -> 大卷下的 DEST，再 bind 回 SRC
-        relocate() {
-          SRC=""; DEST=""
-          sudo mkdir -p ""
-          sudo rsync -a ""/ ""/ 2>/dev/null || true   # 尽量保留已有数据
-          sudo rm -rf ""; sudo mkdir -p ""
-          sudo mount --bind "" ""
-          echo "bind:  -> "
-        }
-
-        # ① containerd：镜像层解压的真正落点(io.containerd...overlayfs)
-        relocate /var/lib/containerd "/_containerd"
-        # ② Runner 工作目录 _work：checkout 代码 + 构建产物写这里
-        [ -d "/home/runner/actions-runner/_work" ] && \
-          relocate /home/runner/actions-runner/_work "/_runner_work"
-        # ③ 临时目录 /tmp：拉取/解压的临时层
-        relocate /tmp "/_tmp"
-
-        sudo systemctl start containerd docker 2>/dev/null
-        echo "TMPDIR=/_tmp" | tee -a ""   # 后续 step 临时文件也落大卷
-
+        set +e  # 关键：遇到错误不终止整个 Job
+        
+        echo "=== 准备迁移挂载点 ==="
+        
+        # 1. 停止所有容器相关服务
+        sudo systemctl stop docker docker.socket containerd 2>/dev/null || true
+        
+        # 2. 将 /tmp 挂载到大卷 (如果大卷有空间)
+        sudo mkdir -p /mnt/tmp
+        sudo mount --bind /mnt/tmp /tmp || true
+        echo "TMPDIR=/mnt/tmp" >> "$GITHUB_ENV"
+        
+        # 3. 将 runner 的 _work 目录挂载到大卷
+        # 注意：使用绝对路径，不依赖任何可能为空的变量
+        sudo mkdir -p /mnt/_work
+        sudo mkdir -p /home/runner/actions-runner/_work
+        sudo mount --bind /mnt/_work /home/runner/actions-runner/_work || true
+        
+        # 4. 重启服务
+        sudo systemctl start docker containerd 2>/dev/null || true
+        
+        # 5. 输出空间使用情况供排查
         echo "=== 迁移后各挂载点 ==="
-        df -hT / /var/lib/containerd /var/lib/docker /tmp /home/runner/actions-runner/_work
+        df -h /var/lib/docker /home/runner/actions-runner/_work /tmp
 
     - name: Checkout Code
       uses: actions/checkout@v4
