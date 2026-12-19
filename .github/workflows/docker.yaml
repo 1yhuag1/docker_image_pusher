@@ -71,11 +71,45 @@ jobs:
         df -hT
         echo "=============================================================================="
 
+    # 关键修复(增强版)：报错写的是 /var/lib/containerd，且 checkout/构建产物写的 _work、
+    # 临时文件写的 /tmp 都还在根分区。workflow 本身【无法给 /dev/root 扩容】，
+    # 但可以把这些"往根分区写"的大目录全部改道(bind mount)到 maximize 创建的 104G 大卷，
+    # 让根分区彻底不再承担解压与构建写入。
+    - name: Relocate all heavy writes to big volume
+      run: |
+        set +e
+        BIG=/var/lib/docker                 # maximize 创建的大卷挂载点(104G)
+        echo "=== 大卷容量 ==="; df -hT ""
+
+        # 停服务后再搬移，避免写入冲突
+        sudo systemctl stop docker containerd 2>/dev/null
+
+        # 通用迁移动作：SRC 目录 -> 大卷下的 DEST，再 bind 回 SRC
+        relocate() {
+          SRC=""; DEST=""
+          sudo mkdir -p ""
+          sudo rsync -a ""/ ""/ 2>/dev/null || true   # 尽量保留已有数据
+          sudo rm -rf ""; sudo mkdir -p ""
+          sudo mount --bind "" ""
+          echo "bind:  -> "
+        }
+
+        # ① containerd：镜像层解压的真正落点(io.containerd...overlayfs)
+        relocate /var/lib/containerd "/_containerd"
+        # ② Runner 工作目录 _work：checkout 代码 + 构建产物写这里
+        [ -d "/home/runner/actions-runner/_work" ] && \
+          relocate /home/runner/actions-runner/_work "/_runner_work"
+        # ③ 临时目录 /tmp：拉取/解压的临时层
+        relocate /tmp "/_tmp"
+
+        sudo systemctl start containerd docker 2>/dev/null
+        echo "TMPDIR=/_tmp" | tee -a ""   # 后续 step 临时文件也落大卷
+
+        echo "=== 迁移后各挂载点 ==="
+        df -hT / /var/lib/containerd /var/lib/docker /tmp /home/runner/actions-runner/_work
+
     - name: Checkout Code
       uses: actions/checkout@v4
-
-    - name: Docker Setup Buildx
-      uses: docker/setup-buildx-action@v3
 
     - name: Build and push image Aliyun
       run: |
